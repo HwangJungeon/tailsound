@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f6f1e8">
+<title>PC 소리</title>
+<style>
+  :root { --ink:#3c3c3c; --sub:#7a7468; --bg:#f6f1e8; --card:#fff; --line:#e6dfd2; --acc:#d29641; --ok:#3f8f5a; --warn:#c0563a; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 -apple-system, "Apple SD Gothic Neo", "Pretendard", "Malgun Gothic", sans-serif; }
+  main { max-width:480px; margin:0 auto; padding:20px 16px 40px; }
+  h1 { font-size:22px; margin:4px 0 2px; }
+  .dev { color:var(--sub); font-size:14px; min-height:20px; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--sub); margin-right:6px; vertical-align:1px; }
+  .dot.on { background:var(--ok); } .dot.off { background:var(--warn); }
+  .note { color:var(--warn); font-size:14px; margin-top:6px; min-height:0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-top:14px; }
+  .label { font-size:13px; color:var(--sub); margin-bottom:8px; }
+  #play { width:100%; height:64px; border:0; border-radius:14px; background:var(--acc); color:#fff; font-size:20px; font-weight:700; margin-top:16px; }
+  #play.stop { background:var(--ink); }
+  .seg { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:6px; }
+  .seg.grid2 { grid-auto-flow:row; grid-template-columns:1fr 1fr; }
+  .seg button { min-height:52px; padding:6px 4px; border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:10px; font-size:15px; line-height:1.2; }
+  .seg button small { display:block; font-size:11px; color:var(--sub); margin-top:2px; }
+  .seg button.sel { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .seg button.sel small { color:#ddd; }
+  .row { display:flex; align-items:center; gap:8px; }
+  .row button { height:44px; min-width:56px; border:1px solid var(--line); background:var(--bg); border-radius:10px; font-size:15px; color:var(--ink); }
+  input[type=range] { width:100%; accent-color:var(--acc); height:32px; }
+  .big { font-size:26px; font-weight:700; text-align:center; flex:1; }
+  .hint { font-size:13px; color:var(--sub); margin-top:6px; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; font-size:14px; }
+  .stats b { font-weight:600; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>PC 소리</h1>
+  <div class="dev"><span id="dot" class="dot"></span><span id="dev">확인 중…</span></div>
+  <div class="note" id="note"></div>
+
+  <button id="play">재생</button>
+
+  <div class="card">
+    <div class="label">방식</div>
+    <div class="seg" id="mode">
+      <button data-v="live">실시간<small>지연 가장 짧음</small></button>
+      <button data-v="screenoff">화면 꺼도 재생<small>싱크 조절 가능</small></button>
+      <button data-v="mp3">호환<small>MP3 · 1~3초</small></button>
+    </div>
+    <div class="hint" id="modehint"></div>
+  </div>
+
+  <div class="card">
+    <div class="label">품질</div>
+    <div class="seg grid2" id="q">
+      <button data-v="low">절약<small id="q-low"></small></button>
+      <button data-v="mid">보통<small id="q-mid"></small></button>
+      <button data-v="high">고음질<small id="q-high"></small></button>
+      <button data-v="lossless">무손실<small id="q-lossless"></small></button>
+    </div>
+  </div>
+
+  <div class="card" id="synccard">
+    <div class="label">싱크 (소리 지연)</div>
+    <div class="row">
+      <button data-d="-100">−100</button>
+      <button data-d="-20">−20</button>
+      <div class="big"><span id="tval">150</span><small style="font-size:14px"> ms</small></div>
+      <button data-d="20">+20</button>
+      <button data-d="100">+100</button>
+    </div>
+    <input id="target" type="range" min="40" max="2000" step="10" value="150">
+    <div class="hint">소리가 화면보다 <b>빠르면 +</b>, <b>느리면 −</b>. 너무 낮추면 소리가 끊깁니다. 화면이 꺼져 있는 동안은 끊김을 막으려고 1초 이상으로 늘렸다가, 화면을 켜면 바로 돌아옵니다.</div>
+  </div>
+
+  <div class="card">
+    <div class="stats">
+      <div>연결 <b id="sconn">-</b></div>
+      <div>지연 <b id="sbuf">-</b></div>
+      <div>받은 데이터 <b id="sbytes">0 MB</b></div>
+      <div>끊김 <b id="sunder">0</b></div>
+    </div>
+  </div>
+  <audio id="out" playsinline></audio>
+  <audio id="mp3" preload="none" playsinline></audio>
+</main>
+<script src="/opus-decoder.min.js"></script>
+<script>
+const K = new URLSearchParams(location.search).get('k') || '';
+const KQ = encodeURIComponent(K);
+const $ = id => document.getElementById(id);
+// MB per hour shown on the quality buttons
+const MBH = {
+  live: { low: '약 11MB/시간', mid: '약 22MB/시간', high: '약 43MB/시간', lossless: '약 300~700MB/시간' },
+  mp3:  { low: '약 22MB/시간', mid: '약 43MB/시간', high: '약 72MB/시간', lossless: '호환 방식은 고음질로' },
+};
+const MODEHINT = {
+  live: '화면을 끄면 소리가 멈출 수 있습니다.',
+  screenoff: '아이폰이 미디어 재생으로 알아서 화면을 꺼도 계속 들리게 합니다. 안 되면 호환 방식을 쓰세요.',
+  mp3: '휴대폰이 버퍼를 직접 잡아 싱크 조절이 안 됩니다. 쌓인 지연은 자동으로 따라잡습니다.',
+};
+let st = { mode: localStorage.mode || 'live', q: localStorage.q || 'mid', target: +(localStorage.target || 150) };
+if (!MODEHINT[st.mode]) st.mode = 'live';
+let running = false, ctx = null, gain = null, streamDest = null, ws = null, dec = null, codec = 'opus', chain = Promise.resolve();
+let sources = [], nextTime = 0, bytes = 0, under = 0, retry = null, catchTimer = null, gen = 0;
+
+const live = () => st.mode !== 'mp3';
+function sel(groupId, v) { for (const b of $(groupId).children) b.classList.toggle('sel', b.dataset.v === v); }
+function paint() {
+  sel('mode', st.mode); sel('q', st.q);
+  const t = MBH[live() ? 'live' : 'mp3'];
+  for (const k in t) $('q-' + k).textContent = t[k];
+  $('modehint').textContent = MODEHINT[st.mode];
+  $('synccard').classList.toggle('hidden', !live());
+  $('tval').textContent = st.target; $('target').value = st.target;
+  $('play').textContent = running ? '정지' : '재생';
+  $('play').classList.toggle('stop', running);
+}
+function save() { localStorage.mode = st.mode; localStorage.q = st.q; localStorage.target = st.target; }
+const effTarget = () => (document.hidden ? Math.max(st.target, 1000) : st.target) / 1000;
+
+function cutTo(sec) {
+  for (const s of sources) { try { s.stop(); } catch (e) {} }
+  sources = []; nextTime = ctx.currentTime + sec;
+}
+function setTarget(ms) {
+  ms = Math.max(40, Math.min(2000, Math.round(ms / 10) * 10));
+  const delta = (ms - st.target) / 1000;
+  st.target = ms; save(); paint();
+  if (!ctx || nextTime <= ctx.currentTime || document.hidden) return;
+  if (delta > 0) nextTime += delta;   // more delay: short gap, then continue
+  else cutTo(ms / 1000);              // less delay: restart at the new delay right away
+}
+
+// ---------- live modes (Opus or FLAC over WebSocket) ----------
+async function setupCtx() {
+  if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) {} }
+  if (!ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    try { ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' }); } catch (e) { ctx = new AC(); }
+    gain = ctx.createGain();
+  }
+  gain.disconnect();
+  if (st.mode === 'screenoff') {
+    // through a media element, so the phone treats it as media playback
+    if (!streamDest) streamDest = ctx.createMediaStreamDestination();
+    gain.connect(streamDest);
+    const a = $('out'); a.srcObject = streamDest.stream; a.play().catch(() => {});
+  } else {
+    gain.connect(ctx.destination);
+    const a = $('out'); a.pause(); a.srcObject = null;
+  }
+  await ctx.resume();
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: 'PC 소리', artist: location.hostname.split('.')[0] });
+    navigator.mediaSession.setActionHandler('pause', () => stop());
+    navigator.mediaSession.setActionHandler('play', () => start());
+  }
+}
+function play(chs, n, rate) {
+  if (!n || !running) return;
+  const now = ctx.currentTime, target = effTarget();
+  const ahead = nextTime - now;
+  if (ahead < 0.01) { if (nextTime > 0) under++; nextTime = now + target; }
+  else if (ahead > target + 0.12) return; // too far behind real time: drop this block
+  const buf = ctx.createBuffer(2, n, rate);
+  buf.copyToChannel(chs[0], 0);
+  buf.copyToChannel(chs[1] || chs[0], 1);
+  const s = ctx.createBufferSource(); s.buffer = buf; s.connect(gain); s.start(nextTime);
+  s.onended = () => { const i = sources.indexOf(s); if (i >= 0) sources.splice(i, 1); };
+  sources.push(s);
+  nextTime += n / rate;
+}
+function loadScript(src) {
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
+}
+async function newDecoder(h) {
+  if (dec) { try { dec.free(); } catch (e) {} dec = null; }
+  codec = h.codec || 'opus';
+  if (codec === 'flac') {
+    if (!window['flac-decoder']) await loadScript('/flac-decoder.min.js');
+    dec = new window['flac-decoder'].FLACDecoder();
+  } else {
+    dec = new window['opus-decoder'].OpusDecoder({ channels: h.channels });
+  }
+  await dec.ready;
+}
+function connectLive() {
+  const my = ++gen;
+  const u = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?k=${KQ}&q=${st.q}`;
+  ws = new WebSocket(u); ws.binaryType = 'arraybuffer';
+  $('sconn').textContent = '연결 중';
+  ws.onmessage = e => {
+    if (my !== gen) return;
+    if (typeof e.data === 'string') {
+      const h = JSON.parse(e.data);
+      $('note').textContent = h.note || '';
+      chain = chain.then(() => newDecoder(h)).then(() => { nextTime = 0; $('sconn').textContent = codec === 'flac' ? '연결됨 (FLAC)' : '연결됨'; });
+      return;
+    }
+    bytes += e.data.byteLength;
+    const u8 = new Uint8Array(e.data);
+    if (codec === 'flac') {
+      // a new "fLaC" header (first message, or the PC's sample rate changed) restarts the decoder
+      const isHeader = u8[0] === 0x66 && u8[1] === 0x4c && u8[2] === 0x61 && u8[3] === 0x43;
+      chain = chain
+        .then(() => isHeader && dec ? (dec.free(), dec = new window['flac-decoder'].FLACDecoder(), dec.ready) : null)
+        .then(() => dec && dec.decode(u8))
+        .then(r => { if (r && my === gen) play(r.channelData, r.samplesDecoded, r.sampleRate); })
+        .catch(() => {});
+    } else {
+      chain = chain.then(() => {
+        if (!dec || codec !== 'opus') return;
+        const r = dec.decodeFrame(u8);
+        if (my === gen) play(r.channelData, r.samplesDecoded, r.sampleRate || 48000);
+      }).catch(() => {});
+    }
+  };
+  ws.onclose = () => { if (my !== gen) return; $('sconn').textContent = '끊김'; if (running && live()) retry = setTimeout(connectLive, 1500); };
+}
+
+// ---------- compatibility mode (MP3 over HTTP) with automatic catch-up ----------
+function startMp3() {
+  const a = $('mp3');
+  a.src = `/mp3?k=${KQ}&q=${st.q}&t=${Date.now()}`;
+  a.playbackRate = 1; a.play().catch(() => {});
+  $('sconn').textContent = '연결됨';
+  clearInterval(catchTimer);
+  catchTimer = setInterval(() => {
+    if (!a.buffered.length) return;
+    const lag = a.buffered.end(a.buffered.length - 1) - a.currentTime;
+    if (lag > 2.5) { a.currentTime = a.buffered.end(a.buffered.length - 1) - 0.5; a.playbackRate = 1; }
+    else if (lag > 0.8) a.playbackRate = 1.08;   // slightly faster until caught up
+    else a.playbackRate = 1;
+  }, 500);
+}
+
+async function start() {
+  running = true; paint();
+  if (live()) { await setupCtx(); connectLive(); } else startMp3();
+}
+function stop() {
+  running = false; gen++; clearTimeout(retry); clearInterval(catchTimer);
+  if (ws) { ws.close(); ws = null; }
+  if (ctx) cutTo(0);
+  nextTime = 0;
+  const o = $('out'); o.pause(); o.srcObject = null;
+  const a = $('mp3'); a.pause(); a.removeAttribute('src'); a.load();
+  $('sconn').textContent = '-'; paint();
+}
+async function restart() { if (running) { stop(); await start(); } }
+
+$('play').onclick = () => running ? stop() : start();
+$('mode').onclick = e => { const b = e.target.closest('button'); if (!b) return; st.mode = b.dataset.v; save(); paint(); restart(); };
+$('q').onclick = e => { const b = e.target.closest('button'); if (!b) return; st.q = b.dataset.v; save(); paint(); restart(); };
+document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => setTarget(st.target + +b.dataset.d));
+$('target').oninput = e => setTarget(+e.target.value);
+// back on screen: drop the extra buffer used while hidden
+document.addEventListener('visibilitychange', () => { if (!document.hidden && running && live() && ctx && nextTime > ctx.currentTime + st.target / 1000 + 0.05) cutTo(st.target / 1000); });
+
+setInterval(() => {
+  $('sbytes').textContent = (bytes / 1e6).toFixed(1) + ' MB';
+  $('sunder').textContent = under;
+  let lag = '-';
+  if (running && live() && ctx) lag = Math.max(0, Math.round((nextTime - ctx.currentTime) * 1000)) + ' ms';
+  else if (running) { const a = $('mp3'); if (a.buffered.length) lag = (a.buffered.end(a.buffered.length - 1) - a.currentTime).toFixed(1) + ' 초' + (a.playbackRate > 1 ? ' (따라잡는 중)' : ''); }
+  $('sbuf').textContent = lag;
+}, 500);
+async function poll() {
+  try {
+    const r = await fetch(`/status?k=${KQ}`, { cache: 'no-store' });
+    const s = await r.json();
+    $('dot').className = 'dot ' + (s.device && !s.paused ? 'on' : 'off');
+    $('dev').textContent = !s.device ? 'PC 소리 장치 없음 (RDP로 접속돼 있어야 합니다)'
+      : s.paused ? `${s.device} · PC에서 소리 보내기가 꺼져 있음`
+      : `${s.device} · ${s.sound ? '소리 나는 중' : '조용함'}`;
+  } catch (e) { $('dot').className = 'dot off'; $('dev').textContent = 'PC에 연결할 수 없음'; }
+}
+poll(); setInterval(poll, 3000);
+paint();
+</script>
+</body>
+</html>

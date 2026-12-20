@@ -1,0 +1,6 @@
+/target
+*.exe
+*.log
+key.txt
+url.txt
+settings.json

@@ -1,0 +1,32 @@
+[package]
+name = "tailsound"
+version = "0.1.0"
+edition = "2021"
+description = "Hear a Windows PC's audio (e.g. its RDP session) on your phone over Tailscale, without the video"
+license = "MIT"
+repository = "https://github.com/HwangJungeon/tailsound"
+
+[dependencies]
+cpal = "0.15"
+opus = "0.3"
+mp3lame-encoder = "0.2"
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = "0.3"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.8"
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tray-icon = "0.28.0"
+flacenc = "0.5.1"
+qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
+arboard = { version = "3.7.0", default-features = false }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
