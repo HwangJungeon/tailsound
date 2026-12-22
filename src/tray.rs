@@ -3,7 +3,7 @@
 //! Icon colour: grey = no sound device (no RDP session), potato = ready,
 //! potato with a green dot = someone is listening, dark = paused.
 
-use crate::{dir, hidden_cmd, log, new_key, Shared};
+use crate::{cmd_output, dir, hidden_cmd, log, new_key, Shared};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -122,7 +122,9 @@ fn set_autostart(on: bool) -> Result<(), String> {
         if out.status.success() {
             Ok(())
         } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            let e = cmd_output(&out);
+            log(&format!("schtasks {} failed ({}): {e}", args[0], out.status));
+            Err(if e.is_empty() { format!("schtasks 오류 ({})", out.status) } else { e })
         }
     };
     match (autostart_state(), on) {
@@ -215,14 +217,20 @@ pub fn run(shared: Arc<Shared>) {
 
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             let id = ev.id();
-            if id == qr_item.id() {
+            if (id == qr_item.id() || id == copy_item.id()) && shared.phone_url().is_none() {
+                message(
+                    &format!(
+                        "아직 폰 주소를 만들 수 없습니다: {}\n\nTailscale을 설치하고 로그인한 뒤 잠시 기다리면 자동으로 잡힙니다.",
+                        shared.ts_problem()
+                    ),
+                    MB_OK | MB_ICONWARNING,
+                );
+            } else if id == qr_item.id() {
                 open(&format!("http://127.0.0.1:{}/qr?k={}", crate::PORT, shared.key()));
             } else if id == copy_item.id() {
-                match arboard::Clipboard::new().and_then(|mut c| c.set_text(shared.phone_url())) {
-                    Ok(()) => {}
-                    Err(e) => {
-                        message(&format!("복사하지 못했습니다: {e}"), MB_OK | MB_ICONWARNING);
-                    }
+                let url = shared.phone_url().unwrap_or_default();
+                if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_text(url)) {
+                    message(&format!("복사하지 못했습니다: {e}"), MB_OK | MB_ICONWARNING);
                 }
             } else if id == auto_item.id() {
                 let want = auto_item.is_checked();
@@ -246,7 +254,7 @@ pub fn run(shared: Arc<Shared>) {
                     let k = new_key();
                     let _ = std::fs::write(dir().join("key.txt"), &k);
                     *shared.key.write().unwrap() = k;
-                    let _ = std::fs::write(dir().join("url.txt"), shared.phone_url());
+                    shared.write_url_file();
                     log("access key rotated");
                     message("새 접근 키를 만들었습니다. \"폰으로 주소 옮기기\"로 새 주소를 여세요.", MB_OK | MB_ICONINFORMATION);
                 }
@@ -273,7 +281,7 @@ pub fn run(shared: Arc<Shared>) {
                 _ => Look::Listening,
             };
             let tip = match &device {
-                _ if !shared.https_ok.load(Ordering::Relaxed) => "PC 소리 · Tailscale HTTPS 설정 안 됨 (로그 확인)".to_string(),
+                _ if !shared.https_ok.load(Ordering::Relaxed) => format!("PC 소리 · {}", shared.ts_problem()),
                 None => "PC 소리 · 소리 장치 없음 (RDP 접속 필요)".to_string(),
                 Some(d) => format!(
                     "PC 소리 · {d}{}{}",

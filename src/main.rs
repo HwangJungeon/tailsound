@@ -29,8 +29,10 @@ pub struct Shared {
     pub status: Arc<Mutex<Status>>,
     pub hub: Arc<encode::Hub>,
     pub key: RwLock<String>,
-    /// MagicDNS host, for the phone URL.
-    pub host: String,
+    /// MagicDNS host, for the phone URL. Empty until Tailscale answers.
+    pub host: RwLock<String>,
+    /// Why the phone URL is not usable yet (empty = fine). Shown in the tray.
+    pub ts_problem: RwLock<String>,
     /// Tray "소리 보내기" off: streams keep running but carry silence.
     pub paused: AtomicBool,
     /// Tray "무손실 허용".
@@ -43,8 +45,19 @@ impl Shared {
     pub fn key(&self) -> String {
         self.key.read().unwrap().clone()
     }
-    pub fn phone_url(&self) -> String {
-        format!("https://{}:{PORT}/?k={}", self.host, self.key())
+    pub fn host(&self) -> String {
+        self.host.read().unwrap().clone()
+    }
+    /// None while the Tailscale name is unknown.
+    pub fn phone_url(&self) -> Option<String> {
+        let h = self.host();
+        (!h.is_empty()).then(|| format!("https://{h}:{PORT}/?k={}", self.key()))
+    }
+    pub fn ts_problem(&self) -> String {
+        self.ts_problem.read().unwrap().clone()
+    }
+    pub fn write_url_file(&self) {
+        let _ = std::fs::write(dir().join("url.txt"), self.phone_url().unwrap_or_default());
     }
     pub fn save_settings(&self) {
         let v = serde_json::json!({
@@ -100,44 +113,118 @@ fn load_key() -> String {
     k
 }
 
-/// MagicDNS name of this PC (e.g. desktop.tailnet.ts.net). `tailscale serve`
-/// terminates HTTPS on this port and proxies to 127.0.0.1, so that is the URL to use.
-fn tailscale_dns() -> Option<String> {
-    let out = hidden_cmd("tailscale").args(["status", "--self", "--json"]).output().ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let name = v["Self"]["DNSName"].as_str()?.trim_end_matches('.').to_string();
-    (!name.is_empty()).then_some(name)
+/// tailscale.exe: the installer's fixed path first (PATH can be stale for apps
+/// started before Tailscale was installed, or by the task scheduler), then PATH.
+/// `TAILSOUND_TAILSCALE` overrides the path (non-standard installs, tests).
+fn tailscale_cmd() -> std::process::Command {
+    if let Some(p) = std::env::var_os("TAILSOUND_TAILSCALE") {
+        return hidden_cmd(&p.to_string_lossy());
+    }
+    let fixed = std::env::var_os("ProgramFiles")
+        .map(|p| PathBuf::from(p).join("Tailscale").join("tailscale.exe"))
+        .filter(|p| p.exists());
+    match fixed {
+        Some(p) => hidden_cmd(&p.to_string_lossy()),
+        None => hidden_cmd("tailscale"),
+    }
+}
+
+/// MagicDNS name of this PC (e.g. desktop.tailnet.ts.net), or why there is none.
+fn tailscale_dns() -> Result<String, String> {
+    let out = tailscale_cmd()
+        .args(["status", "--self", "--json"])
+        .output()
+        .map_err(|_| "Tailscale이 설치되어 있지 않음".to_string())?;
+    let v: serde_json::Value =
+        serde_json::from_slice(&out.stdout).map_err(|_| "Tailscale이 실행 중이 아님".to_string())?;
+    if v["BackendState"].as_str() != Some("Running") {
+        return Err("Tailscale 로그인·연결 필요".into());
+    }
+    let name = v["Self"]["DNSName"].as_str().unwrap_or("").trim_end_matches('.').to_string();
+    if name.is_empty() {
+        return Err("Tailscale MagicDNS 꺼짐".into());
+    }
+    Ok(name)
 }
 
 /// Make sure `tailscale serve` publishes https://<this-pc>:PORT (tailnet only) to 127.0.0.1:PORT.
-fn ensure_tailscale_serve() -> bool {
+fn ensure_tailscale_serve() -> Result<(), String> {
     let target = format!("127.0.0.1:{PORT}");
     let configured = || {
-        hidden_cmd("tailscale")
+        tailscale_cmd()
             .args(["serve", "status", "--json"])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).contains(&target))
             .unwrap_or(false)
     };
     if configured() {
-        return true;
+        return Ok(());
     }
-    let r = hidden_cmd("tailscale")
+    let o = tailscale_cmd()
         .args(["serve", "--bg", &format!("--https={PORT}"), &format!("http://{target}")])
-        .output();
-    match r {
-        Ok(o) if o.status.success() && configured() => {
-            log("tailscale serve configured");
-            true
+        .output()
+        .map_err(|e| format!("tailscale 실행 실패: {e}"))?;
+    if o.status.success() && configured() {
+        log("tailscale serve configured");
+        return Ok(());
+    }
+    log(&format!("tailscale serve failed: {}", cmd_output(&o)));
+    Err("Tailscale HTTPS 설정 안 됨 (관리 페이지에서 HTTPS Certificates 켜기)".into())
+}
+
+/// Keep the Tailscale name and `tailscale serve` up to date: Tailscale may start
+/// after us (logon), be logged in later, or be installed while we run.
+fn tailscale_watch(shared: Arc<Shared>) {
+    let mut last_problem = String::from("?");
+    loop {
+        let problem = match tailscale_dns() {
+            Ok(name) => {
+                if shared.host() != name {
+                    *shared.host.write().unwrap() = name.clone();
+                    shared.write_url_file();
+                    log(&format!("tailscale name: {name}"));
+                }
+                let r = if shared.https_ok.load(Ordering::Relaxed) { Ok(()) } else { ensure_tailscale_serve() };
+                shared.https_ok.store(r.is_ok(), Ordering::Relaxed);
+                r.err().unwrap_or_default()
+            }
+            Err(e) => {
+                shared.https_ok.store(false, Ordering::Relaxed);
+                e
+            }
+        };
+        if problem != last_problem {
+            if !problem.is_empty() {
+                log(&format!("tailscale: {problem}"));
+            }
+            *shared.ts_problem.write().unwrap() = problem.clone();
+            last_problem = problem;
         }
-        Ok(o) => {
-            log(&format!("tailscale serve failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
-            false
+        let wait = if last_problem.is_empty() { 60 } else { 5 };
+        std::thread::sleep(std::time::Duration::from_secs(wait));
+    }
+}
+
+/// Text of a child process's stderr (or stdout if stderr is empty). Windows tools
+/// such as schtasks write in the console code page (CP949 on Korean Windows), not UTF-8.
+pub fn cmd_output(o: &std::process::Output) -> String {
+    let bytes = if o.stderr.iter().any(|b| !b.is_ascii_whitespace()) { &o.stderr } else { &o.stdout };
+    decode_console(bytes).trim().to_string()
+}
+
+pub fn decode_console(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_OEMCP};
+    unsafe {
+        let n = MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0);
+        if n <= 0 {
+            return String::from_utf8_lossy(bytes).into_owned();
         }
-        Err(e) => {
-            log(&format!("tailscale not found: {e}"));
-            false
-        }
+        let mut w = vec![0u16; n as usize];
+        MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), bytes.len() as i32, w.as_mut_ptr(), n);
+        String::from_utf16_lossy(&w)
     }
 }
 
@@ -168,16 +255,17 @@ fn main() {
         status: Arc::new(Mutex::new(Status::default())),
         hub: Arc::new(encode::Hub::new()),
         key: RwLock::new(load_key()),
-        host: tailscale_dns().unwrap_or_else(|| "<tailscale-name>".into()),
+        host: RwLock::new(String::new()),
+        ts_problem: RwLock::new("Tailscale 확인 중".into()),
         paused: AtomicBool::new(settings["paused"].as_bool().unwrap_or(false)),
         lossless: AtomicBool::new(settings["lossless"].as_bool().unwrap_or(true)),
         https_ok: AtomicBool::new(false),
     });
-    let _ = std::fs::write(dir().join("url.txt"), shared.phone_url());
-    log(&format!("start, listening on 127.0.0.1:{PORT}"));
+    log(&format!("start {}, listening on 127.0.0.1:{PORT}", env!("CARGO_PKG_VERSION")));
+    shared.write_url_file(); // empty until Tailscale answers
     {
         let shared = shared.clone();
-        std::thread::spawn(move || shared.https_ok.store(ensure_tailscale_serve(), Ordering::Relaxed));
+        std::thread::spawn(move || tailscale_watch(shared));
     }
 
     let (tx, rx) = mpsc::sync_channel::<capture::Chunk>(256);
@@ -209,4 +297,20 @@ fn main() {
         }
     }
     tray::run(shared);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn schtasks_error_is_readable() {
+        let o = crate::hidden_cmd("schtasks")
+            .args(["/Change", "/TN", "tailsound-no-such-task", "/ENABLE"])
+            .output()
+            .unwrap();
+        assert!(!o.status.success());
+        let text = crate::cmd_output(&o);
+        println!("{text}");
+        assert!(text.contains("tailsound-no-such-task"));
+        assert!(!text.contains('\u{FFFD}'), "garbled: {text}");
+    }
 }

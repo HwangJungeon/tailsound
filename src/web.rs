@@ -90,7 +90,7 @@ async fn qr(State(app): State<App>, Query(p): Query<Params>) -> Response {
     if !ok(&app, &p) {
         return forbidden();
     }
-    let url = app.phone_url();
+    let url = app.phone_url().unwrap_or_default();
     let svg = qrcode::QrCode::new(url.as_bytes())
         .map(|c| c.render::<qrcode::render::svg::Color>().min_dimensions(280, 280).quiet_zone(true).build())
         .unwrap_or_default();

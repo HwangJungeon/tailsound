@@ -1,6 +1,6 @@
 [package]
 name = "tailsound"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Hear a Windows PC's audio (e.g. its RDP session) on your phone over Tailscale, without the video"
 license = "MIT"
@@ -24,7 +24,7 @@ tray-icon = "0.28.0"
 flacenc = "0.5.1"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 arboard = { version = "3.7.0", default-features = false }
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Globalization", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = 3

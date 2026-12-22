@@ -59,14 +59,18 @@ PC 세션의 기본 출력 장치 ──(WASAPI 루프백)──> tailsound ─�
 - PC와 폰 모두에 [Tailscale](https://tailscale.com/), 같은 tailnet
 - tailnet 관리 화면에서 **MagicDNS**와 **HTTPS Certificates**가 켜져 있어야 합니다 (`tailscale serve`가 HTTPS 인증서를 받는 데 필요)
 
+그 밖에 따로 설치할 것은 없습니다. 실행 파일 하나로 동작하며, Visual C++ 재배포 패키지도 필요 없습니다.
+
 ## 설치
+
+[Releases](https://github.com/HwangJungeon/tailsound/releases)에서 `tailsound.exe`를 받으면 1번은 건너뛰어도 됩니다. 처음 실행할 때 "Windows의 PC 보호" 창이 뜨면 **추가 정보 → 실행**을 누릅니다(코드 서명이 없어서 뜨는 경고).
 
 1. 빌드합니다. 필요한 것은 Rust stable과 Visual Studio Build Tools(MSVC, CMake)입니다. CMake는 Opus 라이브러리를 빌드할 때 씁니다.
    ```powershell
    cargo build --release
    ```
 2. `target\release\tailsound.exe`를 원하는 곳(예: `%LOCALAPPDATA%\tailsound\`)에 두고 실행합니다.
-3. 처음 실행하면 `tailscale serve --bg --https=8765 http://127.0.0.1:8765`를 스스로 설정합니다. 실패하면 트레이 툴팁에 "Tailscale HTTPS 설정 안 됨"이 뜨니, 위 명령을 직접 실행해 주세요.
+3. 실행하면 Tailscale 이름을 찾아 `tailscale serve --bg --https=8765 http://127.0.0.1:8765`를 스스로 설정합니다. Tailscale이 나중에 켜지거나 로그인해도 몇 초 안에 따라잡습니다. 문제가 있으면 트레이 툴팁과 메뉴 맨 위에 이유가 뜹니다("Tailscale이 설치되어 있지 않음", "Tailscale 로그인·연결 필요", "Tailscale HTTPS 설정 안 됨" 등). HTTPS 설정이 계속 실패하면 위 명령을 직접 실행해 보세요.
 4. 트레이 메뉴에서 **Windows 시작 시 실행**을 체크합니다. 작업 스케줄러에 `tailsound` 작업이 생기고, 로그온과 RDP 접속 때 켜지며 꺼지면 다시 켜집니다. 관리자 권한은 필요 없습니다.
 5. 트레이 메뉴의 **폰으로 주소 옮기기**로 QR 코드를 띄우고 폰 카메라로 찍습니다. 홈 화면에 추가해 두면 편합니다.
 
@@ -92,6 +96,8 @@ PC 세션의 기본 출력 장치 ──(WASAPI 루프백)──> tailsound ─�
 
 - `TAILSOUND_TEST_TONE=1`: 실제 소리 대신 시험음(440Hz)을 보냅니다.
 - `TAILSOUND_NO_TRAY=1`: 트레이 없이 실행합니다.
+- `TAILSOUND_TAILSCALE=<경로>`: `tailscale.exe` 위치를 직접 지정합니다. 기본은 `%ProgramFiles%\Tailscale\tailscale.exe`, 없으면 PATH에서 찾습니다.
+- C 런타임은 정적으로 링크합니다(`.cargo/config.toml`).
 - 디버그 빌드(`cargo run`)는 콘솔 창에 로그를 같이 출력합니다.
 - 데이터 폴더 `%LOCALAPPDATA%\tailsound`: `key.txt`(접근 키), `url.txt`(폰 주소), `settings.json`, `tailsound.log`
 
